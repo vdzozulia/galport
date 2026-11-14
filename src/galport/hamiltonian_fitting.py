@@ -202,7 +202,7 @@ class HFitting():
                         axisym_potential=self.axisym_potential,
                         Tint=self.Tint, Nint=self.Nint, reverse=self.reverse)
         
-        phase_coord_0 = ST.calculate_actions(dJdt=True, spline_expansion=10)
+        phase_coord_0 = ST.calculate_actions(dJdt=True)
         # phase_coord_0 = phase_coord_0[:, len(phase_coord_0[0])//2:]
         J = phase_coord_0[:, :, 0:3]
         dotJ = phase_coord_0[:, :, 3:6]

@@ -144,7 +144,7 @@ class OrbitTools():
         """
         (i, t, xv_i, act_i, Omega, sidereal, dJdt, secular, secular_extrema, 
          secular_act_freq, secular_bar_var, border_type, JR_ilr, positive_omega, 
-         apply_apo_filter, freq_ratio_lim, value_ratio_lim, spline_expansion) = args
+         apply_apo_filter, freq_ratio_lim, value_ratio_lim) = args
 
         if sidereal:
             phi = Omega * t
@@ -171,8 +171,7 @@ class OrbitTools():
             positive_omega=positive_omega,
             apply_apo_filter=apply_apo_filter,
             freq_ratio_lim=freq_ratio_lim,
-            value_ratio_lim=value_ratio_lim,
-            spline_expansion=spline_expansion
+            value_ratio_lim=value_ratio_lim
         )
         return i, data
 
@@ -190,7 +189,6 @@ class OrbitTools():
             apply_apo_filter: bool = True,
             freq_ratio_lim: float = 1.4,
             value_ratio_lim: float = 0.1,
-            spline_expansion: int = 10,
             sidereal: bool = False,
             parallel: bool = False,      # NEW: Toggle multiprocessing
             n_jobs: Optional[int] = None # NEW: Number of processes to use
@@ -242,7 +240,7 @@ class OrbitTools():
                 self.Omega, sidereal, dJdt, secular, secular_extrema,
                 secular_act_freq, secular_bar_var, border_type, JR_ilr,
                 positive_omega, apply_apo_filter, freq_ratio_lim,
-                value_ratio_lim, spline_expansion
+                value_ratio_lim
             )
             for i in range(self.Norb)
         )

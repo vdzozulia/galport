@@ -11,7 +11,7 @@
 import numpy as np
 
 try:
-    from scipy.sparse import csc_matrix, csr_matrix, linalg
+    from scipy.sparse import csc_matrix, linalg
     USE_SPARSE_MATRICES = True
 except ImportError:
     from scipy import linalg
@@ -40,18 +40,67 @@ def second_order_interpolation(xi, yi, x_edges, border_type=None):
     # where A is a square matrix of size n_coefs * n_samples and B is a
     # column matrix of size n_coefs * n_samples. This system of equations
     # renders the continuity of the splines and the preservation of the mean
-    A = np.zeros((n_samples * n_coefs, n_samples * n_coefs), dtype=np.float64)
     B = np.zeros(n_samples * n_coefs, dtype=np.float64)
+    B[:n_samples] = yi
 
     Dx2 = Dx**2
     Dxu2 = Dxu**2
     Dxl2 = Dxl**2
 
+    if USE_SPARSE_MATRICES and n_samples > 1:
+        indices = np.arange(n_samples)
+        adjacent = indices[:-1]
+        rows = [np.repeat(indices, 3),
+                np.repeat(n_samples + adjacent, 6),
+                np.repeat(2*n_samples + adjacent, 4)]
+        cols = [(3*indices[:, None] + np.arange(3)).ravel(),
+                (3*adjacent[:, None] + np.arange(6)).ravel(),
+                (3*adjacent[:, None] + np.array([0, 1, 3, 4])).ravel()]
+        values = [np.column_stack((Dx2/3. + Dxl*Dxu,
+                                   Dx/2. + Dxl, np.ones(n_samples))).ravel(),
+                  np.column_stack((Dxu2[:-1], Dxu[:-1],
+                                   np.ones(n_samples-1), -Dxl2[1:],
+                                   -Dxl[1:], -np.ones(n_samples-1))).ravel(),
+                  np.column_stack((2*Dxu[:-1], np.ones(n_samples-1),
+                                   -2*Dxl[1:], -np.ones(n_samples-1))).ravel()]
+
+        if border_type == 'periodic':
+            boundary_cols = [3*n_samples-3, 3*n_samples-2,
+                             3*n_samples-1, 0, 1, 2,
+                             3*n_samples-3, 3*n_samples-2, 0, 1]
+            boundary_values = [Dxu2[-1], Dxu[-1], 1.,
+                               -Dxl2[0], -Dxl[0], -1.,
+                               2*Dxu[-1], 1., -2*Dxl[0], -1.]
+            boundary_rows = [2*n_samples-1]*6 + [3*n_samples-1]*4
+        elif border_type in ('apocenters', None):
+            boundary_cols = [0, 3, 3*n_samples-6, 3*n_samples-3]
+            boundary_values = [1., -1., 1., -1.]
+            boundary_rows = [2*n_samples-1]*2 + [3*n_samples-1]*2
+        elif border_type == 'nbody':
+            boundary_cols = [1, 3*n_samples-6, 3*n_samples-3]
+            boundary_values = [1., 1., -1.]
+            boundary_rows = [2*n_samples-1] + [3*n_samples-1]*2
+        elif border_type == 'secular':
+            boundary_cols = [1, 3*n_samples-2]
+            boundary_values = [1., 1.]
+            boundary_rows = [2*n_samples-1, 3*n_samples-1]
+        else:
+            raise ValueError('border_type not found')
+
+        rows.append(np.array(boundary_rows))
+        cols.append(np.array(boundary_cols))
+        values.append(np.array(boundary_values))
+        A = csc_matrix((np.concatenate(values),
+                        (np.concatenate(rows), np.concatenate(cols))),
+                       shape=(3*n_samples, 3*n_samples))
+        return linalg.spsolve(A, B).reshape(n_samples, n_coefs)
+
+    A = np.zeros((n_samples * n_coefs, n_samples * n_coefs), dtype=np.float64)
+
     # conditions to preserve the mean...
     for i in range(n_samples):
         A[i, i*n_coefs:(i+1)*n_coefs] = [
             Dx2[i]/3. + Dxl[i]*Dxu[i], Dx[i]/2. + Dxl[i], 1.]
-    B[:n_samples] = yi
 
     # conditions to preserve the splines continuity...
     for i in range(n_samples - 1):
@@ -89,8 +138,7 @@ def second_order_interpolation(xi, yi, x_edges, border_type=None):
 
     if USE_SPARSE_MATRICES is True:  # much faster
         As = csc_matrix(A, dtype=np.float64)
-        Bs = csr_matrix(B, dtype=np.float64).T
-        return np.reshape(linalg.spsolve(As, Bs), (n_samples, n_coefs))
+        return np.reshape(linalg.spsolve(As, B), (n_samples, n_coefs))
     else:
         return np.reshape(linalg.solve(A, B), (n_samples, n_coefs))
 
@@ -170,11 +218,14 @@ class MeanPreservingInterpolation(object):
         order = 2
         n_coefs = order + 1
 
-        P = np.zeros((self.n_samples, n_coefs))
-        P[:, :] = second_order_interpolation(
+        P = second_order_interpolation(
             self.xi, self.yi, self.x_edges, border_type=border_type)
 
         self.P = P
+        dx = np.diff(self.xi)
+        self._integral_edges = np.r_[0., np.cumsum(
+            self.P[:-1, 0]*dx**3/3. +
+            self.P[:-1, 1]*dx**2/2. + self.P[:-1, 2]*dx)]
 
     def __call__(self, x, integral=False, x0=None, f0=None):
         """
@@ -199,44 +250,21 @@ class MeanPreservingInterpolation(object):
         x_ = np.array(x, ndmin=1).reshape(-1)
         x_ = x_.astype(np.float64)
 
-        y = np.empty_like(x_)
-   
-        ind = np.clip(np.digitize(x_, self.x_edges)-1, 0, self.n_samples-1)
+        ind = np.clip(np.searchsorted(self.x_edges, x_, side='right')-1,
+                      0, self.n_samples-1)
+        dx = x_ - self.xi[ind]
+        P = self.P[ind]
+        y = (P[:, 0]*dx + P[:, 1])*dx + P[:, 2]
 
         if integral:
-            int_y = np.empty_like(x_)
             i0 = np.searchsorted(self.xi, x0, side='right') - 1
             if (i0 < 0) or (i0 > len(self.xi)):
                 raise ValueError('x0 is out of edges')
- 
-            int_y_prev = 0
-            for i in range(self.n_samples):
-                universe = (ind == i)
-                dx = x_[universe] - self.xi[i]
-
-                y[universe] = (self.P[i, 0]*(dx**2) +
-                               self.P[i, 1]*dx +
-                               self.P[i, 2])
-
-                int_y[universe] = (self.P[i, 0]*(dx**3)/3. +
-                                   self.P[i, 1]*(dx**2)/2. +
-                                   self.P[i, 2]*dx) + int_y_prev
-
-                if i == i0:
-                    dx_i0 = x0 - self.xi[i0]
-                    const = f0 - (self.P[i0, 0]*(dx_i0**3)/3. +
-                                  self.P[i0, 1]*(dx_i0**2)/2. +
-                                  self.P[i0, 2]*dx_i0 + int_y_prev)
-                    
-                if i < (self.n_samples-1):
-                    dx_edges = self.xi[i+1] - self.xi[i]
-                    int_y_prev += self.P[i, 0]*(dx_edges**3)/3. +\
-                        self.P[i, 1]*(dx_edges**2)/2. + self.P[i, 2]*dx_edges
+            int_y = (P[:, 0]*dx**3/3. + P[:, 1]*dx**2/2. +
+                     P[:, 2]*dx + self._integral_edges[ind])
+            dx0 = x0 - self.xi[i0]
+            const = f0 - (self.P[i0, 0]*dx0**3/3. +
+                          self.P[i0, 1]*dx0**2/2. + self.P[i0, 2]*dx0 +
+                          self._integral_edges[i0])
             return y, int_y + const
-        else:
-            for i in range(self.n_samples):
-                universe = ind == i
-                dx = x_[universe] - self.xi[i]
-                y[universe] = (self.P[i, 0]*(dx**2) + self.P[i, 1]*dx + self.P[i, 2])
-
-            return y
+        return y

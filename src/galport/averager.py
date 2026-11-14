@@ -40,8 +40,19 @@ __all__ = [
     'find_peaks_with_limitations'
 ]
 
-def _create_splines(t, xv, act, spline_expansion):
-    """Create high-resolution spline interpolations."""
+def _extrema_grid(t, splines):
+    """Add exact stationary points of cubic splines to the time grid."""
+    roots = [t]
+    for spline in splines:
+        stationary = spline.derivative().roots(extrapolate=False)
+        stationary = stationary[np.isfinite(stationary)]
+        stationary = stationary[(stationary > t[0]) & (stationary < t[-1])]
+        roots.append(stationary)
+    return np.unique(np.concatenate(roots))
+
+
+def _create_splines(t, xv, act):
+    """Interpolate orbital quantities at the exact extrema."""
     x = xv[:, 0]
     y = xv[:, 1]
     z = xv[:, 2]
@@ -60,10 +71,12 @@ def _create_splines(t, xv, act, spline_expansion):
     phi[0] = np.arctan2(y[0], x[0])
     phi[1:] = np.cumsum(dphi) + phi[0]
 
-    t_spline = np.linspace(t[0], t[-1], len(t) * spline_expansion)
-    R_spline = CubicSpline(t, R)(t_spline)
+    R_curve = CubicSpline(t, R)
+    z_curve = CubicSpline(t, z)
+    t_spline = _extrema_grid(t, (R_curve, z_curve))
+    R_spline = R_curve(t_spline)
     vR_spline = CubicSpline(t, vR)(t_spline)
-    z_spline = CubicSpline(t, z)(t_spline)
+    z_spline = z_curve(t_spline)
     vz_spline = CubicSpline(t, vz)(t_spline)
     phi_spline = CubicSpline(t, phi)(t_spline)
     Lz_spline = CubicSpline(t, Lz)(t_spline)
@@ -71,7 +84,7 @@ def _create_splines(t, xv, act, spline_expansion):
     if act is None:
         JR_spline = None
         Jz_spline = None
-    elif np.nan in act:
+    elif not np.all(np.isfinite(act)):
         JR_spline = None
         Jz_spline = None
     else:
@@ -82,8 +95,8 @@ def _create_splines(t, xv, act, spline_expansion):
         JR_spline, Jz_spline, Lz_spline
 
 
-def _create_splines_sph(t, xv, spline_expansion):
-    """Create high-resolution spline interpolations."""
+def _create_splines_sph(t, xv):
+    """Interpolate spherical quantities at the exact extrema."""
     x = xv[:, 0]
     y = xv[:, 1]
     z = xv[:, 2]
@@ -121,8 +134,9 @@ def _create_splines_sph(t, xv, spline_expansion):
     psi = np.copy(psi_)
     psi[1:] = np.cumsum(dpsi) + psi[0]
 
-    t_spline = np.linspace(t[0], t[-1], len(t) * spline_expansion)
-    r_spline = CubicSpline(t, r)(t_spline)
+    r_curve = CubicSpline(t, r)
+    t_spline = _extrema_grid(t, (r_curve,))
+    r_spline = r_curve(t_spline)
     vr_spline = CubicSpline(t, vr)(t_spline)
     Lz_spline = CubicSpline(t, Lz)(t_spline)
     L_spline = CubicSpline(t, L)(t_spline)
@@ -175,21 +189,21 @@ def _calculate_omega(t_apocenter, n_apocenter, phi, border_type, positive):
     return _find_values_for_mpspline(omega, border_type)
 
 
-def _calculate_action_by_integrating(x, vx, extrema_indices, border_type):
+def _calculate_action_by_integrating(t, vx, extrema_indices, border_type):
     """Calculate actions by integrating between extrema."""
-    J_aver = np.zeros(len(extrema_indices) - 1)
-    for j in range(len(extrema_indices) - 1):
-        n0, n1 = extrema_indices[j], extrema_indices[j+1]
-        J_aver[j] = np.trapezoid(vx[n0:n1], x=x[n0:n1]) / (2*np.pi)
+    energy_spline = CubicSpline(t, vx**2).antiderivative()
+    t_edges = t[extrema_indices]
+    J_aver = np.diff(energy_spline(t_edges)) / (2*np.pi)
     return _find_values_for_mpspline(J_aver, border_type)
 
 
-def _calculate_average_value(value, extrema_indices, border_type):
+def _calculate_average_value(t, value, extrema_indices, border_type,
+                             spline_integral=None):
     """Calculate actions by averaging input actions between extrema."""
-    value_aver = np.zeros(len(extrema_indices)-1)
-    for j in range(len(extrema_indices) - 1):
-        n0, n1 = extrema_indices[j], extrema_indices[j+1]
-        value_aver[j] = np.mean(value[n0:n1])
+    if spline_integral is None:
+        spline_integral = CubicSpline(t, value).antiderivative()
+    t_edges = t[extrema_indices]
+    value_aver = np.diff(spline_integral(t_edges)) / np.diff(t_edges)
     return _find_values_for_mpspline(value_aver, border_type)
 
 
@@ -328,12 +342,12 @@ def _calculate_average_action(
     t_edges = _find_tedges_for_mpspline(t, t_extrema, border_type)
 
     # Find mean action between extrema_indices
-    Lz_neg = _calculate_average_value(np.where(Lz < 0, Lz, 0), extrema_indices,
+    Lz_neg = _calculate_average_value(t, np.where(Lz < 0, Lz, 0), extrema_indices,
                                       border_type) if JR_ilr else 0.
 
     if (act is not None):
         action_average = _calculate_average_value(
-            act, extrema_indices, border_type) - Lz_neg
+            t, act, extrema_indices, border_type) - Lz_neg
         if dJdt:
             # t_edges_dot, dot_act_average = calculate_dot_action_by_averaging(
             #         t, act, extrema_indices)
@@ -342,12 +356,12 @@ def _calculate_average_action(
             
     elif (x is not None) or (vx is not None):
         action_average = _calculate_action_by_integrating(
-            x, vx, extrema_indices, border_type) - Lz_neg
+            t, vx, extrema_indices, border_type) - Lz_neg
         if dJdt:
             t_edges_dot, dot_act_average = _calculate_dot_action_naive(
                 action_average, t_extrema)
     else:
-        ValueError('Not find action or x and vx')
+        raise ValueError('Not find action or x and vx')
 
     # Smoothing action
     action_mps = MPSpline(xi=np.delete(t_edges, -2), yi=action_average,
@@ -413,11 +427,10 @@ def _calculate_averaged_aa_variables_sph(
         apply_apo_filter: bool = True,
         freq_ratio_lim: float = 1.4,
         value_ratio_lim: float = 0.1,
-        spline_expansion: int = 100
 ):
     # Create high-resolution splines
     t_spline, r_spline, vr_spline, phi_spline, psi_spline,\
-          L_spline, Lz_spline = _create_splines_sph(t, xv, spline_expansion)
+          L_spline, Lz_spline = _create_splines_sph(t, xv)
 
     
     # Find extrema indexes
@@ -440,14 +453,13 @@ def _calculate_averaged_aa_variables(
         apply_apo_filter: bool = True,
         freq_ratio_lim: float = 1.4,
         value_ratio_lim: float = 0.1,
-        spline_expansion: int = 100
         ):
     """Calculate averaged action-angle variables"""
 
     # Create high-resolution splines
     t_spline, R_spline, vR_spline, z_spline, vz_spline, phi_spline, \
         JR_spline, Jz_spline, Lz_spline = \
-        _create_splines(t, xv, act, spline_expansion)
+        _create_splines(t, xv, act)
     
     # Find extrema indexes
     n_apo_spline = find_peaks_with_limitations(
@@ -504,20 +516,20 @@ def _calculate_averaged_aa_variables(
                             kappa, omegaz, omega))
 
 
-def _calculate_bar_variables(t, act, freq, spline_expansion,
+def _calculate_bar_variables(t, act, freq,
                              freq_ratio_lim, value_ratio_lim):
     """Calculate secular Jv=JR+Jz+Lz/2, Ωpr=Ω-κ/2, dLz / dΩpr"""
 
-    t_spline = np.linspace(t[0], t[-1], len(t) * spline_expansion)
     Jv_0 = act[:, 0] + act[:, 1] + act[:, 2]/2
     Omega_pr_0 = freq[:, 2] - freq[:, 0]/2
-    Jv = CubicSpline(t[~np.isnan(Jv_0)], Jv_0[~np.isnan(Jv_0)],
-                     extrapolate=False)(t_spline)
-    Omega_pr = CubicSpline(t[~np.isnan(Omega_pr_0)],
-                           Omega_pr_0[~np.isnan(Omega_pr_0)],
-                           extrapolate=False)(t_spline)
-    Lz = CubicSpline(t[~np.isnan(act[:, 2])], act[~np.isnan(act[:, 2]), 2],
-                     extrapolate=False)(t_spline)
+    valid = np.isfinite(Jv_0) & np.isfinite(Omega_pr_0) & \
+            np.isfinite(act[:, 2])
+    t_valid = t[valid]
+    Lz_curve = CubicSpline(t_valid, act[valid, 2], extrapolate=False)
+    t_spline = _extrema_grid(t_valid, (Lz_curve,))
+    Jv = CubicSpline(t_valid, Jv_0[valid])(t_spline)
+    Omega_pr = CubicSpline(t_valid, Omega_pr_0[valid])(t_spline)
+    Lz = Lz_curve(t_spline)
 
     n_max_spline, Lz_max_spline, n_min_spline, Lz_min_spline = \
         find_peaks_with_limitations(
@@ -568,7 +580,6 @@ def value(
     minmax: bool = False,
     frequency: bool = False,
     angle: bool = False,
-    spline_expansion: int = 100,
     apply_filter: bool = False,
     freq_ratio_lim: float = 1.4,
     value_ratio_lim: float = 0.1
@@ -611,11 +622,6 @@ def value(
     angle : bool, optional
         If True, compute the phase angle of oscillation.
         Default: False
-    spline_expansion : int, optional
-        Factor by which to increase the resolution for finding extrema
-        using cubic spline interpolation. Higher values give more accurate
-        extrema detection but increase computation time.
-        Default: 100
     apply_filter : bool, optional
         If True, apply frequency and amplitude filters to remove spurious
         extrema.
@@ -655,13 +661,17 @@ def value(
 
     n_var = 1 + minmax*2 + frequency + angle
 
-    t_spline = np.linspace(t[0], t[-1], len(t) * spline_expansion)
     notnan_x = ~np.isnan(x)
     if len(t[notnan_x]) > 1: 
-        x_spline = CubicSpline(t[notnan_x], x[notnan_x],
-                               extrapolate=False)(t_spline)
+        x_curve = CubicSpline(t[notnan_x], x[notnan_x],
+                              extrapolate=False)
+        t_spline = _extrema_grid(t[notnan_x], (x_curve,))
+        x_spline = x_curve(t_spline)
     elif len(t[notnan_x]) == 1:
+        t_spline = t
         x_spline = np.ones_like(t_spline)*x[notnan_x]
+    else:
+        return np.zeros((len(t), n_var))*np.nan
 
     n_max_spline, xn_max_spline, n_min_spline, xn_min_spline = \
         find_peaks_with_limitations(
@@ -682,14 +692,16 @@ def value(
         n_spline = n_max_spline
         t_edges = t_edges_max
 
+    x_integral = x_curve.antiderivative() if len(t[notnan_x]) > 1 else None
+
     if average_type == 'mean':
         if (len(n_min_spline) < 3) or (len(n_max_spline) < 3):
             return np.zeros((len(t), n_var))*np.nan
 
         x_mean_max_aver = _calculate_average_value(
-            x_spline, n_max_spline, 'apocenters')
+            t_spline, x_spline, n_max_spline, 'apocenters', x_integral)
         x_mean_min_aver = _calculate_average_value(
-            x_spline, n_min_spline, 'apocenters')
+            t_spline, x_spline, n_min_spline, 'apocenters', x_integral)
         t_edges_max_sp = _find_tedges_for_mpspline(
             t, t_edges_max, border_type='apocenters')
         t_edges_min_sp = _find_tedges_for_mpspline(
@@ -707,7 +719,7 @@ def value(
         if (len(n_spline) < 3):
             return np.zeros((len(t), n_var))*np.nan
         x_aver = _calculate_average_value(
-            x_spline, n_spline, border_type)
+            t_spline, x_spline, n_spline, border_type, x_integral)
         t_edges = _find_tedges_for_mpspline(
             t, t_edges, border_type='apocenters')
         x_mean = MPSpline(xi=np.delete(t_edges, -2), yi=x_aver,
@@ -765,7 +777,6 @@ def _action_sph(
     apply_apo_filter: bool = True,
     freq_ratio_lim: float = 1.4,
     value_ratio_lim: float = 0.1,
-    spline_expansion: int = 100
 ):
     
     if np.all(np.isfinite(xv)):
@@ -775,8 +786,7 @@ def _action_sph(
             dJdt=dJdt,
             apply_apo_filter=apply_apo_filter,
             freq_ratio_lim=freq_ratio_lim,
-            value_ratio_lim=value_ratio_lim,
-            spline_expansion=spline_expansion)
+            value_ratio_lim=value_ratio_lim)
     else:
         result = np.empty((len(t), 9 + dJdt*3))
     
@@ -799,7 +809,6 @@ def action(
     apply_apo_filter: bool = True,
     freq_ratio_lim: float = 1.4,
     value_ratio_lim: float = 0.1,
-    spline_expansion: int = 100
 ):
     """
     Calculate averaged action-angle variables from orbital trajectories.
@@ -864,10 +873,6 @@ def action(
         Lower limit on the value ratio for apocenter filtering.
         Used when apply_apo_filter=True.
         Default: 0.1
-    spline_expansion : int, optional
-        Factor by which to increase the resolution for finding extrema
-        using cubic spline interpolation.
-        Default: 100
 
     Returns
     -------
@@ -925,8 +930,7 @@ def action(
             positive_omega=positive_omega,
             apply_apo_filter=apply_apo_filter,
             freq_ratio_lim=freq_ratio_lim,
-            value_ratio_lim=value_ratio_lim,
-            spline_expansion=spline_expansion)
+            value_ratio_lim=value_ratio_lim)
     else:
         result = np.empty((len(t), 9 + dJdt*3))
 
@@ -947,7 +951,7 @@ def action(
                 secular_result[:, i::6] = value(
                     t, averaged_actions[:, i], average_type='mean',
                     minmax=secular_extrema, frequency=secular_act_freq,
-                    angle=False, spline_expansion=spline_expansion,
+                    angle=False,
                     border_type='secular', apply_filter=True
                     ).reshape(-1, len_secular//6+secular_act_freq)
                 
@@ -955,7 +959,7 @@ def action(
                 secular_result[:, i+3::6] = value(
                     t, averaged_frequencies[:, i], average_type='mean',
                     minmax=secular_extrema, frequency=False, angle=False,
-                    spline_expansion=spline_expansion, border_type='secular',
+                    border_type='secular',
                     apply_filter=True
                     ).reshape(-1, len_secular//6)
 
@@ -964,7 +968,7 @@ def action(
 
     # Calculate secular bar variables Jv, Ω_pr = Ω-κ/2, dLz/dΩ_pr
     secular_bar_result = _calculate_bar_variables(
-        t, averaged_actions, averaged_frequencies, spline_expansion,
+        t, averaged_actions, averaged_frequencies,
         freq_ratio_lim, value_ratio_lim)
 
     return np.column_stack((result, secular_result, secular_bar_result))

@@ -164,7 +164,6 @@ Average a time series between extrema points.
 - `minmax` : bool — return minima and maxima values
 - `frequency` : bool — calculate frequency
 - `angle` : bool — calculate angle
-- `spline_expansion` : int — factor to increase resolution for extrema finding
 - `apply_filter` : bool — apply frequency/value ratio filters
 
 **Returns:** Averaged values, optionally with min/max, frequency, and angle.
@@ -186,7 +185,6 @@ Calculate averaged action-angle variables from orbital trajectories.
 - `JR_ilr` : bool — include negative Lz contribution to JR for ILR
 - `positive_omega` : bool — enforce positive angular frequencies
 - `apply_apo_filter` : bool — filter spurious apocenters
-- `spline_expansion` : int — spline resolution factor
 
 **Returns:** (N, M) array with columns depending on selected options.
 
