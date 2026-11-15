@@ -157,16 +157,16 @@ class OrbitGenerator():
                 Tint=Tint, z_min=z_min,
                 Ngrid=Ngrid)
 
-        if self.otype == 'bar_2d':
+        elif self.otype == 'bar_2d':
             self.res = self.find_bar_2d(
                 H=H, Norb=Norb, coef_ymin=coef_ymin, coef_ymax=coef_ymax)
             self.delta = np.zeros(Norb)
 
-        if self.otype in ('x1', 'cor', 'uha', '4:1'):
+        elif self.otype in ('x1', 'cor', 'uha', '4:1'):
             self.res, self.delta = self.find_res_orb_2d(
                 H=H, y=y, otype=otype, Tint=Tint, Ngrid=Ngrid, y0=y0)
 
-        if self.otype in ('ban_up', 'ban_down'):
+        elif self.otype in ('ban_up', 'ban_down'):
             self.res, self.delta = self.find_ban(
                 H=H, Tint=Tint, bantype=self.otype[4:], napo=napo)
                 

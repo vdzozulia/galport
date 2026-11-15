@@ -319,7 +319,7 @@ class HFitting():
             mask_coef = np.ones_like(coef_0, dtype='bool')
             coef_fix = np.full_like(coef_0, np.nan)
 
-        # Function, which we want minimize
+        # Residuals for the observed action and angle derivatives.
         def residual_dJdt_dthetadt(x, x_data):
             # x_data : dJ/dt, J, dθ/dt, θ
             coef = coef_fix
@@ -327,11 +327,11 @@ class HFitting():
             if coef_fix is not None:
                 coef[np.isfinite(coef_fix)] = coef_fix[np.isfinite(coef_fix)]
 
-            test = x_data[1] > 0
-            J = x_data[1][test]
-            theta = x_data[3][test]
-            dJdt = x_data[0][test]
-            dthetadt = x_data[2][test]
+            positive_action = x_data[1] > 0
+            J = x_data[1][positive_action]
+            theta = x_data[3][positive_action]
+            dJdt = x_data[0][positive_action]
+            dthetadt = x_data[2][positive_action]
 
             dJdt_num = dJdt_fun(J, theta, coef=coef, n=n)
             dthetadt_num = dthetadt_fun(J, theta, coef=coef, n=n)
@@ -341,12 +341,12 @@ class HFitting():
             Deltatheta = (dthetadt_num - dthetadt) * J**0.5 / (2*np.pi) * \
                 weight_dthetadt
 
-            notnan = np.isfinite(DeltaJ) & np.isfinite(Deltatheta)
+            finite = np.isfinite(DeltaJ) & np.isfinite(Deltatheta)
 
-            return np.hstack((DeltaJ[notnan], Deltatheta[notnan]))
+            return np.hstack((DeltaJ[finite], Deltatheta[finite]))
 
-        n_x_data = len(self.phasecoord)*len(self.phasecoord[0])
-        x_data = np.reshape(self.phasecoord, (n_x_data, 4)).T
+        n_samples = len(self.phasecoord)*len(self.phasecoord[0])
+        x_data = np.reshape(self.phasecoord, (n_samples, 4)).T
         coef_0_list = coef_0[mask_coef]
         res_lsq = least_squares(residual_dJdt_dthetadt, x0=coef_0_list,
                                 args=([x_data]), method='lm', jac='2-point')

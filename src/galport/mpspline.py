@@ -247,21 +247,21 @@ class MeanPreservingInterpolation(object):
             Interpolated values
         """
 
-        x_ = np.array(x, ndmin=1).reshape(-1)
-        x_ = x_.astype(np.float64)
-
-        ind = np.clip(np.searchsorted(self.x_edges, x_, side='right')-1,
-                      0, self.n_samples-1)
-        dx = x_ - self.xi[ind]
-        P = self.P[ind]
-        y = (P[:, 0]*dx + P[:, 1])*dx + P[:, 2]
+        points = np.array(x, ndmin=1).reshape(-1).astype(np.float64)
+        interval = np.clip(np.searchsorted(self.x_edges, points, side='right')-1,
+                           0, self.n_samples-1)
+        offset = points - self.xi[interval]
+        coefficients = self.P[interval]
+        y = (coefficients[:, 0]*offset + coefficients[:, 1])*offset + \
+            coefficients[:, 2]
 
         if integral:
             i0 = np.searchsorted(self.xi, x0, side='right') - 1
             if (i0 < 0) or (i0 > len(self.xi)):
                 raise ValueError('x0 is out of edges')
-            int_y = (P[:, 0]*dx**3/3. + P[:, 1]*dx**2/2. +
-                     P[:, 2]*dx + self._integral_edges[ind])
+            int_y = (coefficients[:, 0]*offset**3/3. +
+                     coefficients[:, 1]*offset**2/2. +
+                     coefficients[:, 2]*offset + self._integral_edges[interval])
             dx0 = x0 - self.xi[i0]
             const = f0 - (self.P[i0, 0]*dx0**3/3. +
                           self.P[i0, 1]*dx0**2/2. + self.P[i0, 2]*dx0 +

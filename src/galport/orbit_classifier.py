@@ -10,7 +10,11 @@ import platform
 import warnings
 
 def classify_resonance(t, t0, angles):
-    """Classify resonant orbits"""
+    """Classify each angle series at t0.
+
+    Returns orbit types, libration amplitudes, and resonance time intervals.
+    The type codes are described in the OrbitClassifier docstring.
+    """
 
     angles = np.atleast_2d(angles)
     n = angles.shape[0]
@@ -67,6 +71,7 @@ def classify_resonance(t, t0, angles):
         n1_b0 = n_s if len_n1_before_up == 0 else n1_before_t0_up[0]
         n1_a0 = n_f if len_n1_after_up == 0 else n1_after_t0_up[0]
 
+        # First test crossings around the upper reference phase.
         nums1 = num[n1_b0:n1_a0]
         n1_inter = nums1[cross_up0[nums1]]
         phase1_r0 = phase1_up
@@ -145,6 +150,7 @@ def classify_resonance(t, t0, angles):
                                       n1_inter[-1]+1]))*np.pi
                 continue
             
+        # Then test crossings around the lower reference phase.
         n1_b0 = n_s if len_n1_before_down == 0 else n1_before_t0_down[0]
         n1_a0 = n_f if len_n1_after_down == 0 else n1_after_t0_down[0]
             
@@ -444,7 +450,7 @@ class OrbitClassifier():
             angle_res = self.angles
 
         t_out = np.atleast_1d(t_out)
-        len_tout = np.shape(t_out)[0]
+        len_tout = len(t_out)
         n_ang = 1 if np.ndim(angle_res) == 1 else len(angle_res)
 
         # Safety check for Windows OS

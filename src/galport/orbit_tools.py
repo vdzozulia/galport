@@ -190,8 +190,8 @@ class OrbitTools():
             freq_ratio_lim: float = 1.4,
             value_ratio_lim: float = 0.1,
             sidereal: bool = False,
-            parallel: bool = False,      # NEW: Toggle multiprocessing
-            n_jobs: Optional[int] = None # NEW: Number of processes to use
+            parallel: bool = False,
+            n_jobs: Optional[int] = None
             ):
         """
         Calculate averaged action-angle variables for all orbits.
@@ -210,13 +210,11 @@ class OrbitTools():
             the total number of available CPU cores.
             Default: None
         """
-        current_os = platform.system()
-        if parallel and current_os == 'Windows':
-            if parallel and current_os == 'Windows':
-                warnings.warn(
-                    "Multiprocessing on Windows uses 'spawn' which duplicates memory. "
-                    "Switching to serial mode for stability. Run on Linux for full parallel performance.",
-                    UserWarning
+        if parallel and platform.system() == 'Windows':
+            warnings.warn(
+                "Multiprocessing on Windows uses 'spawn' which duplicates memory. "
+                "Switching to serial mode for stability. Run on Linux for full parallel performance.",
+                UserWarning
             )
             parallel = False
 
@@ -227,8 +225,6 @@ class OrbitTools():
             out_mask[len_t//2-1::-1][::n_out] = True
         else:
             out_mask[::n_out] = True
-
-        phi = self.Omega*self.t
 
         data_all = None
         

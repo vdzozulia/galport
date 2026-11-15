@@ -171,20 +171,17 @@ def _find_values_for_mpspline(J, border_type='apocenters'):
 
 def _calculate_frequency(t_extrema, border_type):
     """Calculate frequencies between extrema points."""
-    frequency = np.zeros(len(t_extrema) - 1)
     frequency = 2 * np.pi / np.diff(t_extrema)
     return _find_values_for_mpspline(frequency, border_type)
 
 
 def _calculate_omega(t_apocenter, n_apocenter, phi, border_type, positive):
     """Calculate mean omega between apocenters."""
-    omega = np.zeros(len(t_apocenter) - 1)
     delta_phi = phi[n_apocenter[1:]] - phi[n_apocenter[:-1]]
 
     delta_phi = np.where(delta_phi > 0, delta_phi, 2*np.pi + delta_phi) \
         if positive else delta_phi
-    omega = (delta_phi) / \
-            (t_apocenter[1:] - t_apocenter[:-1])
+    omega = delta_phi / (t_apocenter[1:] - t_apocenter[:-1])
 
     return _find_values_for_mpspline(omega, border_type)
 
@@ -661,15 +658,16 @@ def value(
 
     n_var = 1 + minmax*2 + frequency + angle
 
-    notnan_x = ~np.isnan(x)
-    if len(t[notnan_x]) > 1: 
-        x_curve = CubicSpline(t[notnan_x], x[notnan_x],
+    not_nan = ~np.isnan(x)
+    n_valid = np.count_nonzero(not_nan)
+    if n_valid > 1:
+        x_curve = CubicSpline(t[not_nan], x[not_nan],
                               extrapolate=False)
-        t_spline = _extrema_grid(t[notnan_x], (x_curve,))
+        t_spline = _extrema_grid(t[not_nan], (x_curve,))
         x_spline = x_curve(t_spline)
-    elif len(t[notnan_x]) == 1:
+    elif n_valid == 1:
         t_spline = t
-        x_spline = np.ones_like(t_spline)*x[notnan_x]
+        x_spline = np.ones_like(t_spline)*x[not_nan]
     else:
         return np.zeros((len(t), n_var))*np.nan
 
@@ -692,7 +690,7 @@ def value(
         n_spline = n_max_spline
         t_edges = t_edges_max
 
-    x_integral = x_curve.antiderivative() if len(t[notnan_x]) > 1 else None
+    x_integral = x_curve.antiderivative() if n_valid > 1 else None
 
     if average_type == 'mean':
         if (len(n_min_spline) < 3) or (len(n_max_spline) < 3):
@@ -793,6 +791,33 @@ def _action_sph(
     return result
 
     
+
+def _calculate_secular_variables(t, actions, frequencies,
+                                 secular_extrema, secular_act_freq):
+    """Average the three actions and three frequencies over secular cycles."""
+    n_action_columns = 1 + 2*secular_extrema + secular_act_freq
+    n_frequency_columns = 1 + 2*secular_extrema
+    n_columns = 3*(n_action_columns + n_frequency_columns)
+    result = np.full((len(t), n_columns), np.nan)
+
+    # Each group of six contains three actions and three frequencies.
+    for i in range(3):
+        if np.any(np.isfinite(actions[:, i])):
+            result[:, i::6] = value(
+                t, actions[:, i], average_type='mean',
+                minmax=secular_extrema, frequency=secular_act_freq,
+                angle=False, border_type='secular', apply_filter=True
+                ).reshape(-1, n_action_columns)
+
+        if np.any(np.isfinite(frequencies[:, i])):
+            result[:, i+3::6] = value(
+                t, frequencies[:, i], average_type='mean',
+                minmax=secular_extrema, frequency=False, angle=False,
+                border_type='secular', apply_filter=True
+                ).reshape(-1, n_frequency_columns)
+
+    return result
+
 
 def action(
     t: np.ndarray,
@@ -940,28 +965,9 @@ def action(
     averaged_actions = result[:, 0:3]
     averaged_frequencies = result[:, 9:12] if dJdt else result[:, 6:9]
 
-    # Find secular variables
-    if secular:
-        len_secular = 6
-        len_secular = len_secular+12 if secular_extrema else len_secular
-        len_secular = len_secular+3 if secular_act_freq else len_secular
-        secular_result = np.zeros((len(t), len_secular))*np.nan
-        for i in range(3):
-            if np.any(np.isfinite(averaged_actions[:, i])):
-                secular_result[:, i::6] = value(
-                    t, averaged_actions[:, i], average_type='mean',
-                    minmax=secular_extrema, frequency=secular_act_freq,
-                    angle=False,
-                    border_type='secular', apply_filter=True
-                    ).reshape(-1, len_secular//6+secular_act_freq)
-                
-            if np.any(np.isfinite(averaged_frequencies[:, i])):
-                secular_result[:, i+3::6] = value(
-                    t, averaged_frequencies[:, i], average_type='mean',
-                    minmax=secular_extrema, frequency=False, angle=False,
-                    border_type='secular',
-                    apply_filter=True
-                    ).reshape(-1, len_secular//6)
+    secular_result = _calculate_secular_variables(
+        t, averaged_actions, averaged_frequencies,
+        secular_extrema, secular_act_freq)
 
     if not secular_bar_var:
         return np.column_stack((result, secular_result))

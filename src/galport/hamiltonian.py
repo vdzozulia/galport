@@ -211,7 +211,15 @@ class Hamiltonian():
         hamiltonian : Equivalent method with same behavior.
         """
         return self.hamiltonian(J, theta, t=t)
- 
+
+    def _kwargs_at(self, t):
+        """Evaluate time-dependent parameters for the requested time."""
+        if self._time_depend:
+            t = self._times[0] if t is None else t
+            for key, spline in self.kwargs_spline.items():
+                self._kwargs[key] = spline(t)
+        return self._kwargs
+
     def hamiltonian(self, J, theta, t=None):
         """
         Find the value of the Hamiltonian
@@ -230,13 +238,7 @@ class Hamiltonian():
         H : (N,) numpy array
             The array of the Hamiltonian's values
         """
-        kwarg_t = self._kwargs
-        if self._time_depend:
-            t = self._times[0] if t is None else t
-            for key in self.kwargs_spline:
-                kwarg_t[key] = self.kwargs_spline[key](t)
-
-        return self._ham(J, theta, **kwarg_t)
+        return self._ham(J, theta, **self._kwargs_at(t))
 
     def dJdt(self, J, theta, t=None):
         """
@@ -256,13 +258,7 @@ class Hamiltonian():
         dJ/dt : (N,) numpy array
             The array of actions' time derivative
         """
-        kwarg_t = self._kwargs
-        if self._time_depend:
-            t = self._times[0] if t is None else t
-            for key in self.kwargs_spline:
-                kwarg_t[key] = self.kwargs_spline[key](t)
-
-        return self._dJdt(J, theta, **kwarg_t)
+        return self._dJdt(J, theta, **self._kwargs_at(t))
 
     def dthetadt(self, J, theta, t=None):
         """
@@ -282,13 +278,7 @@ class Hamiltonian():
         dJdt : (N,) numpy array
             The array of actions' time derivative dJ/dt
         """
-        kwarg_t = self._kwargs
-        if self._time_depend:
-            t = self._times[0] if t is None else t
-            for key in self.kwargs_spline:
-                kwarg_t[key] = self.kwargs_spline[key](t)
-
-        return self._dthetadt(J, theta, **kwarg_t)
+        return self._dthetadt(J, theta, **self._kwargs_at(t))
 
     def derivative(self, J, theta, t=None):
         """
@@ -381,7 +371,7 @@ class Hamiltonian():
         return t_eval, (J, theta)
     
     def jacobian(self, J, theta, t=None, eps=10**-6):
-        """
+        r"""
         Compute second derivatives (Jacobian elements) of the Hamiltonian using finite differences.
 
         The returned values correspond to:
@@ -570,4 +560,3 @@ class Hamiltonian():
         theta_find = np.vectorize(theta_find)
 
         return theta_find(J)
-    
