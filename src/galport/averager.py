@@ -95,7 +95,7 @@ def _create_splines(t, xv, act):
         JR_spline, Jz_spline, Lz_spline
 
 
-def _create_splines_sph(t, xv):
+def _create_splines_sph(t, xv, act):
     """Interpolate spherical quantities at the exact extrema."""
     x = xv[:, 0]
     y = xv[:, 1]
@@ -112,27 +112,10 @@ def _create_splines_sph(t, xv):
     L = np.sqrt(Lx**2 + Ly**2 + Lz**2) 
 
     # Longitude of the ascrnding node
-    Lxy = np.sqrt(Lx**2 + Ly**2)
-    sin_dphi = (-Ly[:-1]*Lx[1:] + Ly[1:]*Lx[:-1]) / Lxy[:-1] / Lxy[1:]
-    cos_dphi = (Lx[:-1]*Lx[1:] + Ly[1:]*Ly[:-1]) / Lxy[:-1] / Lxy[1:]
-
-    dphi = np.arctan2(sin_dphi, cos_dphi)
-    phi = np.zeros(len(t))
-    phi[0] = np.arctan2(Lx[0], -Ly[0])
-    phi[1:] = np.cumsum(dphi) + phi[0]
+    phi = np.unwrap(np.arctan2(Lx, -Ly))
 
     # Argument of pericentre
-
-    node_dot_x = np.sqrt((-Ly*y - Lx*x)**2 + (Ly*z)**2 + (Lx*z)**2)*np.sign(Lz)*np.sign(z)
-
-    sin_psi = node_dot_x / r / Lxy
-    cos_psi = (-Ly*x + Lx*y) / r / Lxy
-    psi_ = np.arctan2(sin_psi, cos_psi)
-    dpsi = psi_[1:] - psi_[:-1]
-    dpsi[dpsi > np.pi] = dpsi[dpsi > np.pi] - 2*np.pi
-    dpsi[dpsi < -np.pi] = dpsi[dpsi < -np.pi] + 2*np.pi
-    psi = np.copy(psi_)
-    psi[1:] = np.cumsum(dpsi) + psi[0]
+    psi = np.unwrap(np.arctan2(L*z, -Ly*x + Lx*y))
 
     r_curve = CubicSpline(t, r)
     t_spline = _extrema_grid(t, (r_curve,))
@@ -143,8 +126,15 @@ def _create_splines_sph(t, xv):
     phi_spline = CubicSpline(t, phi)(t_spline)
     psi_spline = CubicSpline(t, psi)(t_spline)
 
+    if act is None:
+        Jr_spline = None
+    elif not np.all(np.isfinite(act)):
+        Jr_spline = None
+    else:
+        Jr_spline = CubicSpline(t, act[:, 0])(t_spline)
         
-    return t_spline, r_spline, vr_spline, phi_spline, psi_spline, L_spline, Lz_spline
+    return t_spline, r_spline, vr_spline, phi_spline, psi_spline, L_spline,\
+          Lz_spline, Jr_spline
         
 
 def _find_tedges_for_mpspline(t, t_extrema, border_type='apocenters'):
@@ -421,22 +411,61 @@ def _calculate_averaged_aa_variables_sph(
         border_type: str = 'apocenters',
         act: Optional[np.ndarray] = None,
         dJdt: bool = True,
+        JR_ilr: bool = True,
+        positive_omega: bool = True,
         apply_apo_filter: bool = True,
         freq_ratio_lim: float = 1.4,
         value_ratio_lim: float = 0.1,
 ):
+    '''
+    Jr, L, Lz
+    theta_r, theta_psi, theta_phi
+    the radial phase, the azimuthal phase in the orbital plane, and the (fixed) longitude of the ascending node
+    '''
     # Create high-resolution splines
     t_spline, r_spline, vr_spline, phi_spline, psi_spline,\
-          L_spline, Lz_spline = _create_splines_sph(t, xv)
+          L_spline, Lz_spline, Jr_spline = _create_splines_sph(t, xv, act)
 
     
     # Find extrema indexes
     n_apo_spline = find_peaks_with_limitations(
         t_spline, r_spline, apply_filter=apply_apo_filter,
         freq_ratio_lim=freq_ratio_lim, value_ratio_lim=value_ratio_lim)[0]
-    
-    return np.column_stack((r_spline, L_spline, Lz_spline,
-                            phi_spline, psi_spline, vr_spline))
+
+
+    # Calculate averaged actions
+    Jr = _calculate_average_action(
+        t_spline, n_apo_spline, t, border_type, act=Jr_spline,
+        x=r_spline, vx=vr_spline, JR_ilr=JR_ilr, Lz=Lz_spline, dJdt=dJdt
+        )
+    L = _calculate_average_action(
+        t_spline, n_apo_spline, t, border_type, act=L_spline, dJdt=dJdt)
+    Lz = _calculate_average_action(
+        t_spline, n_apo_spline, t, border_type, act=Lz_spline, dJdt=dJdt)
+
+    # Calculate averaged frequencies and angles
+    omega_r, theta_r = _calculate_frequency_and_angle(
+        t_spline, n_apo_spline, t, border_type, phi0=0.)
+    omega_psi, theta_psi = _calculate_frequency_and_angle(
+            t_spline, n_apo_spline, t, border_type, phi=psi_spline,
+            positive=positive_omega)
+    omega_phi, theta_phi = _calculate_frequency_and_angle(
+        t_spline, n_apo_spline, t, border_type, phi=phi_spline,
+        positive=False)
+
+    # Output
+    if dJdt:
+        dot_Jr, dot_L, dot_Lz = Jr[:, 1], L[:, 1], Lz[:, 1]
+        Jr, L, Lz = Jr[:, 0], L[:, 0], Lz[:, 0]
+
+        return np.column_stack((Jr, L, Lz,
+                                dot_Jr, dot_L, dot_Lz,
+                                theta_r, theta_psi, theta_phi,
+                                omega_r, omega_psi, omega_phi))
+
+    return np.column_stack((Jr, L, Lz,
+                            theta_r, theta_psi, theta_phi,
+                            omega_r, omega_psi, omega_phi))
 
 
 def _calculate_averaged_aa_variables(
@@ -767,11 +796,17 @@ def value(
         return np.column_stack((x_all, freq_x*nanmask / 2))
         
 
-def _action_sph(
+def action_sph(
     t: np.ndarray,
     xv: np.ndarray,
+    act: Optional[np.ndarray] = None,
     dJdt: bool = False,
+    secular: bool = False,
+    secular_extrema: bool = False,
+    secular_act_freq: bool = False,
     border_type: str = 'apocenters',
+    JR_ilr: bool = True,
+    positive_omega: bool = True,
     apply_apo_filter: bool = True,
     freq_ratio_lim: float = 1.4,
     value_ratio_lim: float = 0.1,
@@ -780,15 +815,29 @@ def _action_sph(
     if np.all(np.isfinite(xv)):
         result = _calculate_averaged_aa_variables_sph(
             t, xv,
+            act=act,
             border_type=border_type,
             dJdt=dJdt,
+            JR_ilr=JR_ilr,
             apply_apo_filter=apply_apo_filter,
+            positive_omega=positive_omega,
             freq_ratio_lim=freq_ratio_lim,
             value_ratio_lim=value_ratio_lim)
     else:
-        result = np.empty((len(t), 9 + dJdt*3))
-    
-    return result
+        result = np.full((len(t), 9 + dJdt*3), np.nan)
+
+
+    if not secular:
+        return result
+
+    averaged_actions = result[:, 0:3]
+    averaged_frequencies = result[:, 9:12] if dJdt else result[:, 6:9]
+
+    secular_result = _calculate_secular_variables(
+        t, averaged_actions, averaged_frequencies,
+        secular_extrema, secular_act_freq)
+
+    return np.column_stack((result, secular_result))
 
     
 
@@ -957,7 +1006,7 @@ def action(
             freq_ratio_lim=freq_ratio_lim,
             value_ratio_lim=value_ratio_lim)
     else:
-        result = np.empty((len(t), 9 + dJdt*3))
+        result = np.full((len(t), 9 + dJdt*3), np.nan)
 
     if not secular:
         return result
