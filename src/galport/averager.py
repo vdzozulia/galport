@@ -95,7 +95,7 @@ def _create_splines(t, xv, act):
         JR_spline, Jz_spline, Lz_spline
 
 
-def _create_splines_sph(t, xv, act):
+def _create_splines_sph(t, xv, act, second_action='Jtheta', positive_omega=True):
     """Interpolate spherical quantities at the exact extrema."""
     x = xv[:, 0]
     y = xv[:, 1]
@@ -111,11 +111,18 @@ def _create_splines_sph(t, xv, act):
     Lz =  (x*vy - y*vx)
     L = np.sqrt(Lx**2 + Ly**2 + Lz**2) 
 
-    # Longitude of the ascrnding node
+    # Longitude of the ascending node and phase in the orbital plane
     phi = np.unwrap(np.arctan2(Lx, -Ly))
-
-    # Argument of pericentre
     psi = np.unwrap(np.arctan2(L*z, -Ly*x + Lx*y))
+
+    if second_action == 'Jtheta':
+        if positive_omega:
+            # Keep the positive-direction convention for the azimuth.
+            dphi = np.diff(phi) * np.sign(Lz[1:])
+            phi = phi[0] + np.r_[0., np.cumsum(dphi)] + psi
+        else:
+            # At fixed sign of Lz, w_phi = node + sign(Lz) * w_psi.
+            phi = phi + np.unwrap(np.where(Lz < 0, -psi, psi))
 
     r_curve = CubicSpline(t, r)
     t_spline = _extrema_grid(t, (r_curve,))
@@ -168,6 +175,7 @@ def _calculate_frequency(t_extrema, border_type):
 def _calculate_omega(t_apocenter, n_apocenter, phi, border_type, positive):
     """Calculate mean omega between apocenters."""
     delta_phi = phi[n_apocenter[1:]] - phi[n_apocenter[:-1]]
+
 
     delta_phi = np.where(delta_phi > 0, delta_phi, 2*np.pi + delta_phi) \
         if positive else delta_phi
@@ -411,22 +419,19 @@ def _calculate_averaged_aa_variables_sph(
         border_type: str = 'apocenters',
         act: Optional[np.ndarray] = None,
         dJdt: bool = True,
-        JR_ilr: bool = True,
+        JR_ilr: bool = False,
         positive_omega: bool = True,
         apply_apo_filter: bool = True,
         freq_ratio_lim: float = 1.4,
         value_ratio_lim: float = 0.1,
+        second_action: str = 'Jtheta',
 ):
-    '''
-    Jr, L, Lz
-    theta_r, theta_psi, theta_phi
-    the radial phase, the azimuthal phase in the orbital plane, and the (fixed) longitude of the ascending node
-    '''
+    """Average the three action-angle pairs in the selected spherical basis."""
     # Create high-resolution splines
     t_spline, r_spline, vr_spline, phi_spline, psi_spline,\
-          L_spline, Lz_spline, Jr_spline = _create_splines_sph(t, xv, act)
+          L_spline, Lz_spline, Jr_spline = _create_splines_sph(
+              t, xv, act, second_action, positive_omega)
 
-    
     # Find extrema indexes
     n_apo_spline = find_peaks_with_limitations(
         t_spline, r_spline, apply_filter=apply_apo_filter,
@@ -438,34 +443,28 @@ def _calculate_averaged_aa_variables_sph(
         t_spline, n_apo_spline, t, border_type, act=Jr_spline,
         x=r_spline, vx=vr_spline, JR_ilr=JR_ilr, Lz=Lz_spline, dJdt=dJdt
         )
-    L = _calculate_average_action(
-        t_spline, n_apo_spline, t, border_type, act=L_spline, dJdt=dJdt)
+    J2_spline = L_spline if second_action == 'L' else L_spline - np.abs(Lz_spline)
+    J2 = _calculate_average_action(
+        t_spline, n_apo_spline, t, border_type, act=J2_spline, dJdt=dJdt)
     Lz = _calculate_average_action(
         t_spline, n_apo_spline, t, border_type, act=Lz_spline, dJdt=dJdt)
 
     # Calculate averaged frequencies and angles
     omega_r, theta_r = _calculate_frequency_and_angle(
         t_spline, n_apo_spline, t, border_type, phi0=0.)
-    omega_psi, theta_psi = _calculate_frequency_and_angle(
-            t_spline, n_apo_spline, t, border_type, phi=psi_spline,
-            positive=positive_omega)
+    omega_2, theta_2 = _calculate_frequency_and_angle(
+        t_spline, n_apo_spline, t, border_type, phi=psi_spline,
+        positive=positive_omega)
     omega_phi, theta_phi = _calculate_frequency_and_angle(
         t_spline, n_apo_spline, t, border_type, phi=phi_spline,
-        positive=False)
+        positive=positive_omega and second_action == 'Jtheta')
 
     # Output
+    actions = (Jr, J2, Lz)
     if dJdt:
-        dot_Jr, dot_L, dot_Lz = Jr[:, 1], L[:, 1], Lz[:, 1]
-        Jr, L, Lz = Jr[:, 0], L[:, 0], Lz[:, 0]
-
-        return np.column_stack((Jr, L, Lz,
-                                dot_Jr, dot_L, dot_Lz,
-                                theta_r, theta_psi, theta_phi,
-                                omega_r, omega_psi, omega_phi))
-
-    return np.column_stack((Jr, L, Lz,
-                            theta_r, theta_psi, theta_phi,
-                            omega_r, omega_psi, omega_phi))
+        actions = tuple(J[:, i] for i in (0, 1) for J in actions)
+    return np.column_stack((*actions, theta_r, theta_2, theta_phi,
+                            omega_r, omega_2, omega_phi))
 
 
 def _calculate_averaged_aa_variables(
@@ -626,10 +625,12 @@ def value(
         Array of values to be averaged.
     average_type : str, optional
         Type of averaging to perform. Options:
+
         - ``extrema`` : average between successive maxima and minima
         - ``mean`` : compute mean values separately for maxima and minima intervals,
           then average them
         - ``onlymax`` : average only between maxima intervals
+
         Default: 'extrema'
     border_type : str, optional
         Border processing parameter. Options:
@@ -805,13 +806,30 @@ def action_sph(
     secular_extrema: bool = False,
     secular_act_freq: bool = False,
     border_type: str = 'apocenters',
-    JR_ilr: bool = True,
+    JR_ilr: bool = False,
     positive_omega: bool = True,
     apply_apo_filter: bool = True,
     freq_ratio_lim: float = 1.4,
     value_ratio_lim: float = 0.1,
+    second_action: str = 'Jtheta',
 ):
-    
+    """Return averaged spherical actions, angles and frequencies in that order.
+
+    The second_action parameter selects the basis for all three blocks:
+
+    - 'Jtheta' (default): (Jr, Jtheta, Lz), (w_r, w_theta, w_phi),
+      (Omega_r, Omega_theta, Omega_phi), with Jtheta = L - abs(Lz).
+    - 'L': (Jr, L, Lz), (theta_r, theta_psi, theta_phi),
+      (Omega_r, Omega_psi, Omega_phi), where theta_phi is the ascending node.
+
+    With dJdt=True, action derivatives follow the actions in the same order.
+    Set positive_omega=False for signed canonical frequencies on each branch
+    of fixed sign of Lz. The Jtheta transformation is singular at Lz=0.
+    The positive-direction convention never applies to the ascending node.
+    """
+    if second_action not in ('Jtheta', 'L'):
+        raise ValueError("second_action must be 'Jtheta' or 'L'")
+
     if np.all(np.isfinite(xv)):
         result = _calculate_averaged_aa_variables_sph(
             t, xv,
@@ -822,10 +840,10 @@ def action_sph(
             apply_apo_filter=apply_apo_filter,
             positive_omega=positive_omega,
             freq_ratio_lim=freq_ratio_lim,
-            value_ratio_lim=value_ratio_lim)
+            value_ratio_lim=value_ratio_lim,
+            second_action=second_action)
     else:
         result = np.full((len(t), 9 + dJdt*3), np.nan)
-
 
     if not secular:
         return result
